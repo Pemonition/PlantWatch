@@ -1,7 +1,12 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using PlantWatch.Application.Abstractions;
+using PlantWatch.Application.Dtos;
+using PlantWatch.Application.Integration;
+using PlantWatch.Application.Integration.Adapters;
+using PlantWatch.Application.Integration.Routing;
 using PlantWatch.Application.Machines;
 using PlantWatch.Application.Oee;
 using PlantWatch.Infrastructure.Messaging;
@@ -56,8 +61,42 @@ public static class DependencyInjection
         services.AddScoped<OeeQueryService>();
         services.AddScoped<MachineQueryService>();
 
+        AddIntegrationPipeline(services);
+
         services.AddHostedService<MqttIngestionService>();
 
         return services;
+    }
+
+    /// <summary>
+    /// Registers the inbound integration pipeline: protocol adapters, translators, the
+    /// content-based router and the dead-letter channel (ADR 0006).
+    /// </summary>
+    private static void AddIntegrationPipeline(IServiceCollection services)
+    {
+        // Ingestion behaviour is still configured under the Mqtt section, where v1 put it, so
+        // existing configuration keeps working unchanged.
+        services.AddSingleton(sp =>
+        {
+            MqttOptions mqtt = sp.GetRequiredService<IOptions<MqttOptions>>().Value;
+            return new IngestionSettings(mqtt.AutoRegisterUnknownMachines, mqtt.DefaultIdealCycleSeconds);
+        });
+
+        // Adapters and translators are stateless: singletons. Adding a protocol is one more
+        // adapter + translator pair here, and nothing else.
+        services.AddSingleton<IMessageTranslator<TelemetryMessage>, TelemetryMessageTranslator>();
+        services.AddSingleton<IMessageTranslator<ModbusRegisterFrame>, ModbusFrameTranslator>();
+        services.AddSingleton<IProtocolAdapter, MqttJsonAdapter>();
+        services.AddSingleton<IProtocolAdapter, ModbusRegisterAdapter>();
+
+        services.AddSingleton<IDeadLetterChannel, LoggingDeadLetterChannel>();
+
+        // The ingestion destination depends on scoped repositories, so the router and the
+        // pipeline are scoped too; the MQTT service resolves the pipeline once per message.
+        services.AddScoped<TelemetryIngestionHandler>();
+        services.AddScoped(sp => TelemetryRoutes.CreateDefault(
+            sp.GetRequiredService<TelemetryIngestionHandler>(),
+            sp.GetRequiredService<IDeadLetterChannel>()));
+        services.AddScoped<TelemetryPipeline>();
     }
 }
