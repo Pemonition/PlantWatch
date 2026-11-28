@@ -31,6 +31,7 @@ flowchart LR
 
     DB[("PostgreSQL 16<br/>machines · sensor_readings · stop_events")]
     NGINX["nginx<br/>static bundle + /api, /hubs proxy"]
+    GW["PlantWatch.Gateway (YARP)<br/>routing · rate limiting · health"]
     WEB["Angular dashboard<br/>(browser)"]
 
     PLC -->|"plantwatch/{code}/telemetry"| BROKER
@@ -44,14 +45,25 @@ flowchart LR
     APP -->|repositories| DB
     WEB -->|"HTTP /api"| NGINX
     WEB -->|"WebSocket /hubs"| NGINX
-    NGINX --> REST
-    NGINX --> HUB
+    NGINX --> GW
+    GW -->|"/api (v1, v2)"| REST
+    GW -->|"/hubs"| HUB
 ```
 
 The dependency direction is inward: `Api` → `Infrastructure` → `Application` → `Domain`, and
 `Domain` references nothing at all. Ingestion lives in the API host for v1 and depends only on
 Application interfaces, so it can be extracted into a worker without a redesign — see
 [ADR 0002](docs/adr/0002-single-host-vs-separate-worker.md).
+
+### API gateway
+
+Every HTTP request reaches the API through **PlantWatch.Gateway**, a YARP reverse proxy that owns
+the edge concerns: config-driven **routing** (`/api`, `/hubs`, `/swagger`, `/health/api`),
+**rate limiting** (a per-IP fixed window on everything, plus a per-client token bucket on `/api`,
+answering `429` with `Retry-After`), and **health** (`/health/live` for the process, `/health`
+for readiness, driven by YARP's active probing of the API). The API itself is **versioned**:
+`/api/v1/…` and `/api/v2/…`, or `X-Api-Version` / `?api-version=` on the original paths, which
+default to v1. See [ADR 0007](docs/adr/0007-api-gateway-rate-limiting-and-versioning.md).
 
 ### Integration pipeline
 
@@ -75,27 +87,37 @@ cd plantwatch
 docker compose up --build        # add -d to get your terminal back
 ```
 
-That starts five containers: the Mosquitto broker, PostgreSQL, the API (which applies its
-migrations and seeds three demo machines), the simulator publishing telemetry for all three
-every five seconds, and the Angular dashboard served by nginx. `docker compose ps` should show
-`mosquitto`, `postgres`, `api` and `web` as `healthy` within about a minute, and `simulator` as
-`running` — it has no health check because it exposes no port to probe.
+That starts six containers: the Mosquitto broker, PostgreSQL, the API (which applies its
+migrations and seeds three demo machines), the YARP API gateway in front of it, the simulator
+publishing telemetry for all three every five seconds, and the Angular dashboard served by nginx.
+`docker compose ps` should show `mosquitto`, `postgres`, `api`, `gateway` and `web` as `healthy`
+within about a minute, and `simulator` as `running` — it has no health check because it exposes
+no port to probe.
 
 Then:
 
 - **Dashboard** — <http://localhost:8080> — the plant overview: one card per machine with its
   OEE, the three factors behind it, and a live indicator that updates as telemetry arrives.
 - **Swagger UI** — <http://localhost:8080/swagger>
-- **Health** — <http://localhost:8080/health>
-- **Machines** — <http://localhost:8080/api/machines>
+- **Health** — <http://localhost:8080/health> (gateway readiness: 200 only while the API is routable)
+- **Machines** — <http://localhost:8080/api/machines> (v1) or <http://localhost:8080/api/v2/machines> (v2)
 - **Raw telemetry** — <http://localhost:8080/api/machines/PRESS-01/readings?take=20>
 - **OEE over the last five minutes** —
   `curl "http://localhost:8080/api/machines/PRESS-01/oee?from=$(date -u -d '-5 min' +%FT%TZ)&to=$(date -u +%FT%TZ)"`
 
 The dashboard container owns port 8080 and proxies `/api`, `/hubs`, `/health` and `/swagger` to
-the API over the compose network, so every URL above works through it and the browser never makes
-a cross-origin request. The API is also published directly on <http://localhost:5080> if you want
-it without the proxy.
+the gateway, which forwards them to the API over the compose network, so every URL above works
+through it and the browser never makes a cross-origin request. The gateway is also published on
+<http://localhost:5000>, and the API directly on <http://localhost:5080> if you want it without
+either proxy.
+
+To watch the rate limiter work, burst past the token bucket (40 requests, refilled at 20/s):
+
+```bash
+for i in $(seq 1 100); do
+  curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Client-Id: demo' http://localhost:5000/api/machines &
+done | sort | uniq -c    # roughly 40+ answered 200, the rest 429
+```
 
 Give it two or three minutes of simulator output first. And pass `from`/`to` on a fresh stack:
 `/oee` with no window defaults to the last eight hours — one shift — so a container started five
@@ -117,6 +139,7 @@ Running from source instead, with only the infrastructure in Docker:
 ```bash
 docker compose up -d mosquitto postgres
 dotnet run --project src/PlantWatch.Api
+dotnet run --project src/PlantWatch.Gateway       # optional: the gateway on http://localhost:5000
 dotnet run --project tools/PlantWatch.Simulator   # in a second terminal
 cd web && npm ci && npm start                     # in a third, on http://localhost:4200
 ```
@@ -130,12 +153,27 @@ API on :8080, which the API's existing CORS policy already allows — see
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/health` | Liveness check. Used by the compose health check. |
-| `GET` | `/api/machines` | Lists monitored machines: code, name, ideal cycle time. |
+| `GET` | `/health` | On the API: liveness. On the gateway: readiness — `503` when no API instance is healthy. |
+| `GET` | `/health/live` | Gateway liveness: the process is up. Never rate limited. |
+| `GET` | `/health/api` | Gateway route to the API's own `/health`. |
+| `GET` | `/api/machines` | v1: lists monitored machines (code, name, ideal cycle time) as a bare array. **Deprecated.** |
+| `GET` | `/api/v2/machines` | v2: the same machines in an envelope, `{ "items": [...], "count": n }`. |
 | `GET` | `/api/machines/{code}/oee?from=&to=` | Availability, performance, quality and OEE for a period, with the raw counters they were derived from. Defaults to the last 8 hours — one shift. Returns `404` for an unknown code. |
 | `GET` | `/api/machines/{code}/readings?take=` | Most recent telemetry samples, newest first. `take` defaults to 100 and is capped at 500. |
 | `GET` | `/` | The dashboard, served by nginx from the `web` container. |
 | `WS` | `/hubs/telemetry` | SignalR hub. Emits a `reading` event per ingested sample. A new connection receives every machine; `SubscribeToMachine(code)` narrows it to the machines asked for, and `UnsubscribeFromMachine(code)` on the last one returns it to the full stream. Each reading reaches a connection exactly once either way. |
+
+**Versioning.** Every `/api/machines…` route is also served at `/api/v1/machines…` and
+`/api/v2/machines…`. On the unversioned paths the version comes from the `X-Api-Version` header or
+the `api-version` query string, and defaults to `1.0`, so existing clients are unaffected. Every
+response carries `api-supported-versions` and `api-deprecated-versions`. Only the machine list
+changed in v2; OEE and readings are identical in both. Swagger has one document per version.
+
+**Rate limits (gateway).** Every proxied request counts against a fixed window per client IP
+(600/min by default). `/api` requests also draw from a token bucket per client — the
+`X-Client-Id` header, or the IP without one — of 40 tokens refilled at 20/s. Over either limit
+the gateway answers `429` with `Retry-After` and a problem-details body, and the API never sees
+the request. Limits are configuration (`RateLimiting` section).
 
 Telemetry is ingested from MQTT, not posted over HTTP. The topic and payload contract is
 specified in [ADR 0004](docs/adr/0004-mqtt-topic-and-payload-contract.md):
@@ -214,19 +252,22 @@ PlantWatch.sln
 │   ├── PlantWatch.Application     Repository interfaces, DTOs, use-case services, MQTT contract,
 │   │                              integration pipeline (adapters, translators, router).
 │   ├── PlantWatch.Infrastructure  EF Core + Npgsql, migrations, repositories, MQTT ingestion, options.
-│   └── PlantWatch.Api             Minimal API endpoints, SignalR hub, DI wiring, Dockerfile.
+│   ├── PlantWatch.Api             Minimal API endpoints (versioned), SignalR hub, DI wiring, Dockerfile.
+│   └── PlantWatch.Gateway         YARP reverse proxy: routing, rate limiting, health. Dockerfile.
 ├── tools/
 │   └── PlantWatch.Simulator       Publishes synthetic telemetry for 3 machines (JSON or Modbus frames).
 ├── tests/
 │   ├── PlantWatch.Domain.Tests    xUnit coverage of the OEE calculation.
-│   └── PlantWatch.Application.Tests  Adapters, translators, router and pipeline, on in-memory doubles.
+│   ├── PlantWatch.Application.Tests  Adapters, translators, router and pipeline, on in-memory doubles.
+│   └── PlantWatch.Api.Tests       Gateway routing, 429s, health and API version selection, hosted in
+│                                  memory with WebApplicationFactory (no Docker).
 ├── infra/mosquitto/               Broker configuration (anonymous; development only).
 ├── docs/
 │   ├── adr/                       Architecture decision records.
 │   └── learning-log.md            Where prior coursework is actually applied here.
 ├── web/                           Angular 22 dashboard: standalone components, signals,
 │                                  SignalR client, nginx Dockerfile. See web/README.md.
-└── docker-compose.yml             Broker, database, API, simulator, dashboard.
+└── docker-compose.yml             Broker, database, API, gateway, simulator, dashboard.
 ```
 
 Build and test locally with the .NET 9 SDK and Node 22.22.3 or newer:
@@ -257,6 +298,11 @@ produce yet.
 **v2 · integration patterns.** Protocol adapters (JSON and a simulated Modbus gateway), a
 message translator to a canonical model, content-based routing and a dead-letter channel —
 [ADR 0006](docs/adr/0006-integration-patterns-adapters-translator-router.md).
+
+**v2 · API gateway.** YARP reverse proxy with config-driven routing, a per-IP fixed window and a
+per-client token bucket (`429` + `Retry-After`), active/passive health checks behind a readiness
+endpoint, and URL/header/query API versioning with v1 deprecated —
+[ADR 0007](docs/adr/0007-api-gateway-rate-limiting-and-versioning.md).
 
 **Phase 3 — natural-language queries over telemetry.** "Which machine lost the most time last
 week, and to what?" translated into a bounded query over the same repositories, with the

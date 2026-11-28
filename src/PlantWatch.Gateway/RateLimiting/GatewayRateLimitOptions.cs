@@ -23,7 +23,7 @@ public sealed class GatewayRateLimitOptions
 
     /// <summary>
     /// Header that identifies the calling client for the token bucket. Requests without it
-    /// fall back to their IP address. Phase 3 (JWT) replaces this with the token's subject.
+    /// fall back to their IP address. The v2 auth phase (JWT) replaces this with the token subject.
     /// </summary>
     [Required]
     public string ClientIdHeader { get; set; } = "X-Client-Id";
