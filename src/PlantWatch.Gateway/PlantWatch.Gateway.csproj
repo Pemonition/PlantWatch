@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    The edge of the system: a YARP reverse proxy in front of PlantWatch.Api that owns routing,
+    rate limiting and the aggregated health check (ADR 0007). It references no other project
+    in the solution on purpose: the gateway talks to the API over HTTP only, exactly as it
+    will when the two run as separate containers.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Yarp.ReverseProxy" Version="2.3.0" />
+  </ItemGroup>
+
+</Project>
