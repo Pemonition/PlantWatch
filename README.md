@@ -21,7 +21,8 @@ flowchart LR
     BROKER["Mosquitto<br/>MQTT broker"]
 
     subgraph host["PlantWatch.Api — single ASP.NET Core host"]
-        INGEST["MqttIngestionService<br/>BackgroundService"]
+        INGEST["MqttIngestionService<br/>BackgroundService (transport)"]
+        PIPE["Integration pipeline<br/>adapters · translators · router"]
         APP["Application layer<br/>OeeQueryService · MachineQueryService"]
         DOMAIN["Domain<br/>OeeCalculator (pure)"]
         REST["Minimal API endpoints"]
@@ -33,10 +34,11 @@ flowchart LR
     WEB["Angular dashboard<br/>(browser)"]
 
     PLC -->|"plantwatch/{code}/telemetry"| BROKER
-    SIM -->|"plantwatch/{code}/telemetry"| BROKER
+    SIM -->|"plantwatch/{code}/telemetry<br/>plantwatch/{code}/modbus"| BROKER
     BROKER -->|subscribe| INGEST
-    INGEST -->|persist| DB
-    INGEST -->|ITelemetryBroadcaster| HUB
+    INGEST -->|InboundMessage| PIPE
+    PIPE -->|persist| DB
+    PIPE -->|ITelemetryBroadcaster| HUB
     REST --> APP
     APP --> DOMAIN
     APP -->|repositories| DB
@@ -50,6 +52,17 @@ The dependency direction is inward: `Api` → `Infrastructure` → `Application`
 `Domain` references nothing at all. Ingestion lives in the API host for v1 and depends only on
 Application interfaces, so it can be extracted into a worker without a redesign — see
 [ADR 0002](docs/adr/0002-single-host-vs-separate-worker.md).
+
+### Integration pipeline
+
+Between the broker and the database sits a small pipeline built from *Enterprise Integration
+Patterns*: a **protocol adapter** per wire format decodes the raw message, a **message
+translator** maps it to one **canonical model** (`CanonicalTelemetry`), and a **content-based
+router** sends it to ingestion — or to a **dead-letter channel**, with a reason, when it cannot be
+processed. Two adapters ship: the JSON contract from ADR 0004 and a simulated **Modbus gateway**
+that forwards raw "read holding registers" frames. The MQTT service is only a transport; adding
+a protocol is one adapter and one translator. See
+[ADR 0006](docs/adr/0006-integration-patterns-adapters-translator-router.md).
 
 ## Run it in 2 minutes
 
@@ -133,6 +146,20 @@ payload: {"machineCode":"PRESS-01","timestamp":"2026-10-01T12:00:05Z",
           "piecesProduced":4,"rejectedPieces":1,"isRunning":true}
 ```
 
+A second, binary contract is accepted from Modbus gateways
+([ADR 0006](docs/adr/0006-integration-patterns-adapters-translator-router.md)) — the simulator
+publishes `PACK-03` this way in Compose (`SIMULATOR_MODBUS_MACHINES` to change it):
+
+```
+topic:   plantwatch/{machineCode}/modbus
+payload: [unitId][0x03][byteCount][HR0..HR4, 16-bit big-endian]
+         HR0-HR1 Unix timestamp (0 = use receipt time) · HR2 pieces · HR3 rejects · HR4 bit 0 = running
+```
+
+Messages that cannot be processed — unknown topic, malformed JSON, a Modbus exception response,
+no machine code, an unknown machine with auto-registration off — are logged as dead letters with
+the stage and reason.
+
 ## How the OEE math works
 
 OEE answers one question: of the time a machine was supposed to be making good parts at full
@@ -184,13 +211,15 @@ counted as production.
 PlantWatch.sln
 ├── src/
 │   ├── PlantWatch.Domain          Entities, OEE value objects, pure OeeCalculator. Zero dependencies.
-│   ├── PlantWatch.Application     Repository interfaces, DTOs, use-case services, MQTT contract.
+│   ├── PlantWatch.Application     Repository interfaces, DTOs, use-case services, MQTT contract,
+│   │                              integration pipeline (adapters, translators, router).
 │   ├── PlantWatch.Infrastructure  EF Core + Npgsql, migrations, repositories, MQTT ingestion, options.
 │   └── PlantWatch.Api             Minimal API endpoints, SignalR hub, DI wiring, Dockerfile.
 ├── tools/
-│   └── PlantWatch.Simulator       Publishes synthetic telemetry for 3 machines. No hardware needed.
+│   └── PlantWatch.Simulator       Publishes synthetic telemetry for 3 machines (JSON or Modbus frames).
 ├── tests/
-│   └── PlantWatch.Domain.Tests    xUnit coverage of the OEE calculation.
+│   ├── PlantWatch.Domain.Tests    xUnit coverage of the OEE calculation.
+│   └── PlantWatch.Application.Tests  Adapters, translators, router and pipeline, on in-memory doubles.
 ├── infra/mosquitto/               Broker configuration (anonymous; development only).
 ├── docs/
 │   ├── adr/                       Architecture decision records.
@@ -224,6 +253,10 @@ behind nginx. Documented in [`web/README.md`](web/README.md); the choices behind
 [ADR 0005](docs/adr/0005-dashboard-stack-and-delivery.md). The stop timeline is still outstanding
 — it needs `StopEvent` records derived from reading gaps, which the ingestion side does not
 produce yet.
+
+**v2 · integration patterns.** Protocol adapters (JSON and a simulated Modbus gateway), a
+message translator to a canonical model, content-based routing and a dead-letter channel —
+[ADR 0006](docs/adr/0006-integration-patterns-adapters-translator-router.md).
 
 **Phase 3 — natural-language queries over telemetry.** "Which machine lost the most time last
 week, and to what?" translated into a bounded query over the same repositories, with the
