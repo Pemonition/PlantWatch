@@ -401,3 +401,47 @@ Passed! - Failed: 0, Passed: 13, Skipped: 0, Total: 13
 - **Accessibility was built for, not audited.** Landmarks, focus rings, labelled controls,
   non-colour status signals and a table equivalent for the chart are all present and were checked
   by hand, but no screen reader was run and no automated axe pass was made.
+
+# v2 · API gateway — what was verified
+
+Run on 2026-11-27, Windows 11, .NET SDK 10.0.302 targeting net9.0 (runtime 9.0.6). Docker was not
+available on this machine, so this section covers the in-memory test hosts only.
+
+## Verified by running
+
+`dotnet test PlantWatch.sln -c Release`, three consecutive runs, all green:
+
+```
+Passed!  - Failed: 0, Passed: 13, Total: 13 - PlantWatch.Domain.Tests.dll (net9.0)
+Passed!  - Failed: 0, Passed: 47, Total: 47 - PlantWatch.Application.Tests.dll (net9.0)
+Passed!  - Failed: 0, Passed: 39, Total: 39 - PlantWatch.Api.Tests.dll (net9.0)
+```
+
+`PlantWatch.Api.Tests` hosts the real gateway and the real API with `WebApplicationFactory`, with
+YARP's outbound client pointed at the downstream `TestServer`. It covers:
+
+- **Routing**: path and query forwarded unchanged; versioned paths and `X-Api-Version` forwarded;
+  `X-Forwarded-Host` added; SignalR negotiation forwarded; `/health/api` rewritten to `/health`;
+  unmatched paths answered `404` by the gateway without reaching the API.
+- **Rate limiting under concurrent load**: 50 simultaneous requests against a bucket of 5 → exactly
+  5 × `200`, 45 × `429`, 5 requests reaching the API; `429` carries `Retry-After` and a
+  problem-details body; the bucket refills; clients have separate buckets; rotating `X-Client-Id`
+  does not escape the per-IP window; `/hubs` is outside the token bucket; health probes are never
+  limited.
+- **Health**: liveness answered locally; readiness turns `503` within one probe interval when the
+  API's `/health` fails (and proxied requests get `503`), and recovers when it passes again.
+- **Versioning**: unversioned → v1 array; `/api/v1` → array; `/api/v2`, `X-Api-Version: 2.0` and
+  `?api-version=2.0` → envelope; supported/deprecated version headers; `404` for an unknown version
+  in the path, `400` in the query; unchanged endpoints served by every version; one Swagger
+  document per version; the same selection end to end through the gateway.
+
+## Not verified
+
+- **The Compose stack.** `docker-compose.yml`, `src/PlantWatch.Gateway/Dockerfile` and the nginx
+  upstream change were written, not run. First thing to check with Docker available:
+  `docker compose up --build`, `gateway` healthy, dashboard loads through nginx → gateway → api,
+  the SignalR WebSocket upgrades through two proxies, and the README `curl` burst shows `429`s.
+- **Real client addresses.** In-memory hosts have no remote IP, so every test request shares the
+  `ip:unknown` partition. Forwarded-header handling behind nginx is configuration only.
+- **CI.** The workflow runs on pull requests to `main`; this branch is stacked on
+  `feat/integration-patterns`, so CI runs once the stack is retargeted.

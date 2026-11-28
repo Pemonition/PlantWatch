@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using PlantWatch.Api;
 using PlantWatch.Api.Endpoints;
 using PlantWatch.Api.Realtime;
 using PlantWatch.Application.Abstractions;
@@ -19,8 +20,17 @@ builder.Services.AddPlantWatchInfrastructure(builder.Configuration);
 builder.Services.AddSignalR();
 builder.Services.AddScoped<ITelemetryBroadcaster, SignalRTelemetryBroadcaster>();
 
+// URL segment, header or query-string versioning; unversioned requests are v1 (ADR 0007).
+builder.Services.AddPlantWatchApiVersioning();
+
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddSwaggerGen(options =>
+{
+    // One document per API version; the versioning API explorer tags each operation with
+    // its group name ("v1", "v2") and Swashbuckle includes it in the matching document.
+    options.SwaggerDoc("v1", new() { Title = "PlantWatch API", Version = "v1", Description = "Deprecated: use v2." });
+    options.SwaggerDoc("v2", new() { Title = "PlantWatch API", Version = "v2" });
+});
 
 // A permissive CORS policy for the planned Angular dashboard in phase 2. It is scoped to a
 // named policy so that tightening it for production is a one-line configuration change.
@@ -62,7 +72,11 @@ if (databaseOptions.ApplyMigrationsOnStartup)
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
-    app.UseSwaggerUI(options => options.SwaggerEndpoint("/swagger/v1/swagger.json", "PlantWatch API v1"));
+    app.UseSwaggerUI(options =>
+    {
+        options.SwaggerEndpoint("/swagger/v2/swagger.json", "PlantWatch API v2");
+        options.SwaggerEndpoint("/swagger/v1/swagger.json", "PlantWatch API v1 (deprecated)");
+    });
 }
 
 app.UseCors("dashboard");
