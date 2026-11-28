@@ -9,6 +9,18 @@ MQTT, the server stores it as a time series and computes OEE — availability, p
 quality — and exposes it over a REST and realtime API that a dashboard can read. It runs end to
 end on a laptop with no hardware attached.
 
+## Screenshots
+
+Plant overview — one card per machine with its OEE and the three factors behind it, updated live over SignalR:
+
+![PlantWatch plant overview](docs/screenshots/overview-1280.png)
+
+Machine detail — OEE for a selectable period (last hour, 8 h, 24 h) and the produced-vs-rejected chart:
+
+![PlantWatch machine detail](docs/screenshots/detail-1280.png)
+
+Narrow-screen versions: [overview](docs/screenshots/overview-420.png) · [detail](docs/screenshots/detail-420.png).
+
 ## Architecture
 
 ```mermaid
