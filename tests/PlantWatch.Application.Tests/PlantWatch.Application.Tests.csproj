@@ -20,6 +20,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PlantWatch.Application\PlantWatch.Application.csproj" />
+    <!-- Contract tests only: checks that what the simulator puts on the wire is what the adapters accept. -->
+    <ProjectReference Include="..\..\tools\PlantWatch.Simulator\PlantWatch.Simulator.csproj" />
   </ItemGroup>
 
 </Project>

@@ -91,6 +91,9 @@ services:
       MQTT_HOST: mosquitto
       MQTT_PORT: "1883"
       INTERVAL_SECONDS: "${SIMULATOR_INTERVAL_SECONDS:-5}"
+      # PACK-03 talks through a simulated Modbus gateway (raw register frames on
+      # plantwatch/PACK-03/modbus) to exercise the second protocol adapter. See ADR 0006.
+      MODBUS_MACHINES: "${SIMULATOR_MODBUS_MACHINES:-PACK-03}"
 
   web:
     # The Angular dashboard, built to static files and served by nginx, which also proxies
