@@ -30,6 +30,26 @@ public class MqttOptions
     [Required]
     public string TopicFilter { get; set; } = "plantwatch/+/telemetry";
 
+    /// <summary>
+    /// Topic filter for the simulated Modbus gateway channel (ADR 0006), subscribed alongside
+    /// <see cref="TopicFilter"/>. Set to an empty string to listen only for the JSON contract.
+    /// </summary>
+    /// <remarks>
+    /// A single string rather than a list on purpose: the configuration binder appends to a
+    /// list's default items instead of replacing them, which would make the default impossible
+    /// to turn off from configuration.
+    /// </remarks>
+    public string? ModbusTopicFilter { get; set; } = "plantwatch/+/modbus";
+
+    /// <summary>Every distinct, non-empty topic filter to subscribe to.</summary>
+    public IReadOnlyList<string> AllTopicFilters() =>
+        new[] { (string?)TopicFilter }
+            .Append(ModbusTopicFilter)
+            .Where(f => !string.IsNullOrWhiteSpace(f))
+            .Select(f => f!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
     /// <summary>Optional username; anonymous when empty.</summary>
     public string? Username { get; set; }
 

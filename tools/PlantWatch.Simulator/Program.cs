@@ -16,11 +16,18 @@ using PlantWatch.Simulator;
 //   MQTT_PORT        broker port              (default: 1883)
 //   INTERVAL_SECONDS seconds between samples  (default: 5)
 //   SEED             RNG seed for repeatable runs (default: time-based)
+//   MODBUS_MACHINES  comma-separated machine codes published as raw Modbus register frames on
+//                    plantwatch/{code}/modbus instead of JSON, as a Modbus gateway would (ADR 0006)
+//                    (default: none)
 
 string host = Environment.GetEnvironmentVariable("MQTT_HOST") ?? "mosquitto";
 int port = ParseInt(Environment.GetEnvironmentVariable("MQTT_PORT"), 1883);
 int intervalSeconds = ParseInt(Environment.GetEnvironmentVariable("INTERVAL_SECONDS"), 5);
 int? seed = int.TryParse(Environment.GetEnvironmentVariable("SEED"), out int s) ? s : null;
+
+HashSet<string> modbusMachines = (Environment.GetEnvironmentVariable("MODBUS_MACHINES") ?? string.Empty)
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
 TimeSpan interval = TimeSpan.FromSeconds(Math.Max(1, intervalSeconds));
 Random random = seed is null ? new Random() : new Random(seed.Value);
@@ -50,7 +57,7 @@ MqttClientOptions clientOptions = new MqttClientOptionsBuilder()
     .WithCleanSession()
     .Build();
 
-Console.WriteLine($"PlantWatch simulator -> mqtt://{host}:{port}, every {interval.TotalSeconds:0}s, {machines.Length} machines.");
+Console.WriteLine($"PlantWatch simulator -> mqtt://{host}:{port}, every {interval.TotalSeconds:0}s, {machines.Length} machines, Modbus: {(modbusMachines.Count == 0 ? "none" : string.Join(",", modbusMachines))}.");
 
 await ConnectWithRetryAsync(client, clientOptions, cts.Token);
 
@@ -69,20 +76,25 @@ try
         {
             TelemetrySample sample = machine.NextSample(now, interval);
 
-            string topic = $"plantwatch/{machine.Code}/telemetry";
-            string payload = JsonSerializer.Serialize(sample, jsonOptions);
+            bool viaModbus = modbusMachines.Contains(machine.Code);
+            int unitId = Array.IndexOf(machines, machine) + 1;
 
-            MqttApplicationMessage message = new MqttApplicationMessageBuilder()
-                .WithTopic(topic)
-                .WithPayload(payload)
-                .Build();
+            MqttApplicationMessage message = viaModbus
+                ? new MqttApplicationMessageBuilder()
+                    .WithTopic($"plantwatch/{machine.Code}/modbus")
+                    .WithPayload(ModbusGatewayEncoder.Encode(sample, (byte)unitId))
+                    .Build()
+                : new MqttApplicationMessageBuilder()
+                    .WithTopic($"plantwatch/{machine.Code}/telemetry")
+                    .WithPayload(JsonSerializer.Serialize(sample, jsonOptions))
+                    .Build();
 
             await client.PublishAsync(message, cts.Token);
 
             Console.WriteLine(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"{now:HH:mm:ss} {machine.Code,-9} running={sample.IsRunning,-5} pieces={sample.PiecesProduced,3} rejects={sample.RejectedPieces}"));
+                    $"{now:HH:mm:ss} {machine.Code,-9} {(viaModbus ? "modbus" : "json"),-6} running={sample.IsRunning,-5} pieces={sample.PiecesProduced,3} rejects={sample.RejectedPieces}"));
         }
 
         await Task.Delay(interval, cts.Token);
