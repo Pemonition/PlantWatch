@@ -9,6 +9,10 @@ Run on 2026-10-01, Linux x86-64, Docker 29.4.3, Docker Compose v5.1.3, .NET SDK 
 Every command below was run from the repository root against a volume wiped with
 `docker compose down -v` first. Output is quoted verbatim, trimmed only where noted.
 
+Historical note (2026-12-01): this run predates JWT authorization. Its anonymous API commands
+record the pre-auth behavior; current machine, OEE, readings and SignalR requests require an
+identity-provider-issued bearer token with an allowed telemetry role.
+
 ## 1. The stack comes up and stays up
 
 ```

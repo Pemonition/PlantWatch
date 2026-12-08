@@ -39,14 +39,16 @@ public static class MachineEndpoints
 
         RouteGroupBuilder versioned = app.MapGroup("/api/v{version:apiVersion}/machines")
             .WithApiVersionSet(versions)
-            .WithTags("Machines");
+            .WithTags("Machines")
+            .RequireAuthorization("TelemetryReader");
         MapRoutes(versioned, nameRoutes: true);
 
         // Same handlers on the v1 paths. Hidden from OpenAPI so each version's document lists
         // every operation once, at its versioned path.
         RouteGroupBuilder unversioned = app.MapGroup("/api/machines")
             .WithApiVersionSet(versions)
-            .ExcludeFromDescription();
+            .ExcludeFromDescription()
+            .RequireAuthorization("TelemetryReader");
         MapRoutes(unversioned, nameRoutes: false);
 
         return app;

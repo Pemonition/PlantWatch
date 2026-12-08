@@ -5,6 +5,10 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Text;
+using Microsoft.IdentityModel.Tokens;
 using PlantWatch.Application.Abstractions;
 using PlantWatch.Domain.Machines;
 using PlantWatch.Infrastructure.Messaging;
@@ -17,12 +21,50 @@ namespace PlantWatch.Api.Tests.Infrastructure;
 /// </summary>
 public sealed class ApiFactory : WebApplicationFactory<Program>
 {
+    public const string TestIssuer = "plantwatch-api-tests";
+    public const string TestAudience = "plantwatch-dashboard-tests";
+    public const string TestSigningKey = "test-only-signing-key-at-least-32-bytes-long";
+
+    static ApiFactory()
+    {
+        // Minimal hosting reads WebApplicationBuilder configuration before the test server's
+        // ConfigureWebHost callback runs. These test-only values are process-scoped so the API
+        // can validate its JWT options while the test host is bootstrapped.
+        Environment.SetEnvironmentVariable("Authentication__Jwt__Issuer", TestIssuer);
+        Environment.SetEnvironmentVariable("Authentication__Jwt__Audience", TestAudience);
+        Environment.SetEnvironmentVariable("Authentication__Jwt__SigningKey", TestSigningKey);
+    }
+
     /// <summary>Machines every test sees.</summary>
     public static readonly IReadOnlyList<Machine> SeedMachines =
     [
         new() { Code = "PRESS-01", Name = "Hydraulic press 01", IdealCycleSeconds = 12 },
         new() { Code = "LATHE-02", Name = "CNC lathe 02", IdealCycleSeconds = 30 },
     ];
+
+    public HttpClient CreateAuthenticatedClient(string role = "operator")
+    {
+        HttpClient client = CreateClient();
+        client.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", CreateAccessToken(role));
+        return client;
+    }
+
+    public string CreateAccessToken(string role)
+    {
+        SigningCredentials credentials = new(
+            new SymmetricSecurityKey(Encoding.UTF8.GetBytes(TestSigningKey)),
+            SecurityAlgorithms.HmacSha256);
+        JwtSecurityToken token = new(
+            issuer: TestIssuer,
+            audience: TestAudience,
+            claims: [new Claim("sub", "integration-test-user"), new Claim("role", role)],
+            notBefore: DateTime.UtcNow.AddMinutes(-1),
+            expires: DateTime.UtcNow.AddMinutes(5),
+            signingCredentials: credentials);
+
+        return new JwtSecurityTokenHandler().WriteToken(token);
+    }
 
     /// <inheritdoc />
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -35,6 +77,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         {
             ["Database:ApplyMigrationsOnStartup"] = "false",
             ["Database:SeedDemoMachines"] = "false",
+            ["Authentication:Jwt:Issuer"] = TestIssuer,
+            ["Authentication:Jwt:Audience"] = TestAudience,
+            ["Authentication:Jwt:SigningKey"] = TestSigningKey,
         }));
 
         builder.ConfigureTestServices(services =>

@@ -22,6 +22,8 @@ public sealed class GatewayToApiTests : IClassFixture<ApiFactory>, IAsyncLifetim
     {
         _gateway = new GatewayFactory(() => _api.Server.CreateHandler());
         _client = _gateway.CreateClient();
+        _client.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _api.CreateAccessToken("operator"));
         return Task.CompletedTask;
     }
 

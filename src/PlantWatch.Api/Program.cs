@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
 using Microsoft.Extensions.Options;
 using PlantWatch.Api;
 using PlantWatch.Api.Endpoints;
@@ -8,6 +10,7 @@ using PlantWatch.Domain.Machines;
 using PlantWatch.Infrastructure;
 using PlantWatch.Infrastructure.Options;
 using PlantWatch.Infrastructure.Persistence;
+using System.Text;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
@@ -20,6 +23,62 @@ builder.Services.AddPlantWatchInfrastructure(builder.Configuration);
 builder.Services.AddSignalR();
 builder.Services.AddScoped<ITelemetryBroadcaster, SignalRTelemetryBroadcaster>();
 
+// Tokens are issued by the deployment's identity provider. PlantWatch validates them but
+// deliberately does not mint credentials or store user passwords.
+string jwtIssuer = builder.Configuration["Authentication:Jwt:Issuer"]
+    ?? throw new InvalidOperationException("Authentication:Jwt:Issuer must be configured.");
+string jwtAudience = builder.Configuration["Authentication:Jwt:Audience"]
+    ?? throw new InvalidOperationException("Authentication:Jwt:Audience must be configured.");
+string jwtSigningKey = builder.Configuration["Authentication:Jwt:SigningKey"]
+    ?? throw new InvalidOperationException("Authentication:Jwt:SigningKey must be supplied through a secret store or environment variable.");
+byte[] signingKeyBytes = Encoding.UTF8.GetBytes(jwtSigningKey);
+if (signingKeyBytes.Length < 32)
+{
+    throw new InvalidOperationException("Authentication:Jwt:SigningKey must contain at least 32 UTF-8 bytes.");
+}
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwtIssuer,
+            ValidateAudience = true,
+            ValidAudience = jwtAudience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(signingKeyBytes),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromSeconds(30),
+            RoleClaimType = "role",
+            NameClaimType = "sub",
+        };
+
+        // SignalR browser clients send bearer tokens in the query string for WebSockets/SSE.
+        // Read that token only for this hub route; REST APIs still require the Authorization header.
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                string? accessToken = context.Request.Query["access_token"];
+                if (!string.IsNullOrEmpty(accessToken)
+                    && context.Request.Path.StartsWithSegments("/hubs/telemetry"))
+                {
+                    context.Token = accessToken;
+                }
+
+                return Task.CompletedTask;
+            },
+        };
+    });
+
+builder.Services.AddAuthorization(options =>
+    options.AddPolicy("TelemetryReader", policy => policy
+        .RequireAuthenticatedUser()
+        .RequireRole("operator", "supervisor", "admin")));
+
 // URL segment, header or query-string versioning; unversioned requests are v1 (ADR 0007).
 builder.Services.AddPlantWatchApiVersioning();
 
@@ -30,6 +89,26 @@ builder.Services.AddSwaggerGen(options =>
     // its group name ("v1", "v2") and Swashbuckle includes it in the matching document.
     options.SwaggerDoc("v1", new() { Title = "PlantWatch API", Version = "v1", Description = "Deprecated: use v2." });
     options.SwaggerDoc("v2", new() { Title = "PlantWatch API", Version = "v2" });
+    options.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = Microsoft.OpenApi.Models.ParameterLocation.Header,
+        Description = "Use an access token issued by the configured identity provider.",
+    });
+    options.AddSecurityRequirement(new Microsoft.OpenApi.Models.OpenApiSecurityRequirement
+    {
+        [new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+        {
+            Reference = new Microsoft.OpenApi.Models.OpenApiReference
+            {
+                Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme,
+                Id = "Bearer",
+            },
+        }] = [],
+    });
 });
 
 // A permissive CORS policy for the planned Angular dashboard in phase 2. It is scoped to a
@@ -80,10 +159,12 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors("dashboard");
+app.UseAuthentication();
+app.UseAuthorization();
 
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health").AllowAnonymous();
 app.MapMachineEndpoints();
-app.MapHub<TelemetryHub>("/hubs/telemetry");
+app.MapHub<TelemetryHub>("/hubs/telemetry").RequireAuthorization("TelemetryReader");
 
 app.Run();
 

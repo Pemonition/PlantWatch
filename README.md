@@ -87,6 +87,13 @@ cd plantwatch
 docker compose up --build        # add -d to get your terminal back
 ```
 
+Before starting, copy `.env.example` to `.env` and replace `JWT_SIGNING_KEY` with a unique random
+value of at least 32 bytes. Keep `.env` local; never commit it. Telemetry API and SignalR routes now
+require a signed JWT from an identity provider configured with the same issuer, audience and signing
+key. This repository validates tokens but does not create accounts or issue tokens. Until an identity
+provider and dashboard sign-in flow are connected, the dashboard shell loads but its telemetry
+requests are expected to return `401`.
+
 That starts six containers: the Mosquitto broker, PostgreSQL, the API (which applies its
 migrations and seeds three demo machines), the YARP API gateway in front of it, the simulator
 publishing telemetry for all three every five seconds, and the Angular dashboard served by nginx.
@@ -100,7 +107,7 @@ Then:
   OEE, the three factors behind it, and a live indicator that updates as telemetry arrives.
 - **Swagger UI** — <http://localhost:8080/swagger>
 - **Health** — <http://localhost:8080/health> (gateway readiness: 200 only while the API is routable)
-- **Machines** — <http://localhost:8080/api/machines> (v1) or <http://localhost:8080/api/v2/machines> (v2)
+- **Machines** — <http://localhost:8080/api/machines> (v1) or <http://localhost:8080/api/v2/machines> (v2); requires a bearer token with the `operator`, `supervisor` or `admin` role
 - **Raw telemetry** — <http://localhost:8080/api/machines/PRESS-01/readings?take=20>
 - **OEE over the last five minutes** —
   `curl "http://localhost:8080/api/machines/PRESS-01/oee?from=$(date -u -d '-5 min' +%FT%TZ)&to=$(date -u +%FT%TZ)"`
@@ -111,11 +118,12 @@ through it and the browser never makes a cross-origin request. The gateway is al
 <http://localhost:5000>, and the API directly on <http://localhost:5080> if you want it without
 either proxy.
 
-To watch the rate limiter work, burst past the token bucket (40 requests, refilled at 20/s):
+To watch the rate limiter work, burst past the token bucket (40 requests, refilled at 20/s). Set
+`AUTH_TOKEN` to a valid token from the configured identity provider first:
 
 ```bash
 for i in $(seq 1 100); do
-  curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Client-Id: demo' http://localhost:5000/api/machines &
+  curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $AUTH_TOKEN" -H 'X-Client-Id: demo' http://localhost:5000/api/machines &
 done | sort | uniq -c    # roughly 40+ answered 200, the rest 429
 ```
 
@@ -161,7 +169,11 @@ API on :8080, which the API's existing CORS policy already allows — see
 | `GET` | `/api/machines/{code}/oee?from=&to=` | Availability, performance, quality and OEE for a period, with the raw counters they were derived from. Defaults to the last 8 hours — one shift. Returns `404` for an unknown code. |
 | `GET` | `/api/machines/{code}/readings?take=` | Most recent telemetry samples, newest first. `take` defaults to 100 and is capped at 500. |
 | `GET` | `/` | The dashboard, served by nginx from the `web` container. |
-| `WS` | `/hubs/telemetry` | SignalR hub. Emits a `reading` event per ingested sample. A new connection receives every machine; `SubscribeToMachine(code)` narrows it to the machines asked for, and `UnsubscribeFromMachine(code)` on the last one returns it to the full stream. Each reading reaches a connection exactly once either way. |
+| `WS` | `/hubs/telemetry` | SignalR hub. Requires a bearer token with `operator`, `supervisor` or `admin` role. Emits a `reading` event per ingested sample. A new connection receives every machine; `SubscribeToMachine(code)` narrows it to the machines asked for, and `UnsubscribeFromMachine(code)` on the last one returns it to the full stream. Each reading reaches a connection exactly once either way. |
+
+All machine, OEE and readings endpoints require one of the three telemetry roles. Those roles have
+the same read-only permissions in this phase because no machine-control or configuration endpoints
+exist yet. Health probes remain public. See [ADR 0008](docs/adr/0008-jwt-telemetry-authorization.md).
 
 **Versioning.** Every `/api/machines…` route is also served at `/api/v1/machines…` and
 `/api/v2/machines…`. On the unversioned paths the version comes from the `X-Api-Version` header or

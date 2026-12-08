@@ -64,6 +64,9 @@ services:
       Mqtt__Port: "1883"
       Database__ApplyMigrationsOnStartup: "true"
       Database__SeedDemoMachines: "true"
+      Authentication__Jwt__Issuer: ${JWT_ISSUER:-plantwatch-local}
+      Authentication__Jwt__Audience: ${JWT_AUDIENCE:-plantwatch-dashboard}
+      Authentication__Jwt__SigningKey: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY in .env to a unique random value of at least 32 characters}
     ports:
       # The dashboard owns :8080 on the host and proxies to this service over the compose
       # network, so the API is published on its own port only for direct access — curl, Swagger

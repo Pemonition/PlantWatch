@@ -12,7 +12,7 @@ public sealed class ApiVersioningTests : IClassFixture<ApiFactory>
 {
     private readonly HttpClient _client;
 
-    public ApiVersioningTests(ApiFactory factory) => _client = factory.CreateClient();
+    public ApiVersioningTests(ApiFactory factory) => _client = factory.CreateAuthenticatedClient();
 
     [Fact]
     public async Task Unversioned_request_is_served_as_v1_so_existing_clients_keep_working()
